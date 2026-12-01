@@ -1407,15 +1407,18 @@ impl HirScalarExpr {
                 default.reduce(column_types);
                 // A NULL `offset`, which makes every result NULL, stays per row: it is too
                 // rare to be worth an optional field in `ConstantLagLeadArgs`.
-                match (offset.as_literal(), default.as_literal()) {
+                let hoisted = match (offset.as_literal(), default.as_literal()) {
                     (Some(Ok(Datum::Int32(offset))), Some(Ok(default))) => {
-                        *constant_args = Some(mz_expr::ConstantLagLeadArgs {
-                            offset,
-                            default: StableRow(Row::pack([default])),
-                        });
+                        mz_expr::ConstantLagLeadArgs::new(offset, default)
+                    }
+                    _ => None,
+                };
+                match hoisted {
+                    Some(hoisted) => {
+                        *constant_args = Some(hoisted);
                         value.clone()
                     }
-                    _ => encoded_args,
+                    None => encoded_args,
                 }
             }
             // Fusion builds the arguments of a fused call as a record with one field per

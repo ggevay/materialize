@@ -1950,7 +1950,7 @@ pub enum LagLeadType {
 }
 
 /// The `offset` and `default` arguments of a `lag`/`lead` call, when both are
-/// known at planning time and `offset` is not NULL.
+/// known at planning time and can be hoisted, see [`ConstantLagLeadArgs::new`].
 ///
 /// `lag`/`lead` normally read all three of their arguments out of a per-row
 /// `(value, offset, default)` record, which means two plan-time constants are
@@ -1969,12 +1969,57 @@ pub enum LagLeadType {
     Hash
 )]
 pub struct ConstantLagLeadArgs {
-    pub offset: i32,
+    pub(crate) offset: i32,
     /// The `default` argument, as a single-datum row.
     ///
     /// A [`StableRow`] because `AggregateFunc` is part of the stable LIR
     /// serialization surface, where raw `Row` bytes must not appear.
-    pub default: StableRow,
+    pub(crate) default: StableRow,
+}
+
+impl ConstantLagLeadArgs {
+    /// Returns the hoisted form of a constant `offset` and `default`, or `None`
+    /// if they must stay in the per-row record.
+    ///
+    /// A container `default` (a record, list, array or map) stays per row:
+    /// a hoisted `default` is typed as the `value` argument's type (for example
+    /// in `AggregateExpr::on_unique`), and a container can hold a NULL where
+    /// that type declares a record field non-nullable.
+    pub fn new(offset: i32, default: Datum) -> Option<Self> {
+        match default {
+            Datum::List(_) | Datum::Array(_) | Datum::Map(_) => None,
+            Datum::False
+            | Datum::True
+            | Datum::Int16(_)
+            | Datum::Int32(_)
+            | Datum::Int64(_)
+            | Datum::UInt8(_)
+            | Datum::UInt16(_)
+            | Datum::UInt32(_)
+            | Datum::UInt64(_)
+            | Datum::Float32(_)
+            | Datum::Float64(_)
+            | Datum::Date(_)
+            | Datum::Time(_)
+            | Datum::Timestamp(_)
+            | Datum::TimestampTz(_)
+            | Datum::Interval(_)
+            | Datum::Bytes(_)
+            | Datum::String(_)
+            | Datum::Numeric(_)
+            | Datum::JsonNull
+            | Datum::Uuid(_)
+            | Datum::MzTimestamp(_)
+            | Datum::Range(_)
+            | Datum::MzAclItem(_)
+            | Datum::AclItem(_)
+            | Datum::Dummy
+            | Datum::Null => Some(ConstantLagLeadArgs {
+                offset,
+                default: StableRow(Row::pack([default])),
+            }),
+        }
+    }
 }
 
 #[derive(
