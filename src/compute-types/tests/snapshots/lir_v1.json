@@ -2082,9 +2082,7 @@
       "default": {
         "TYPENAME": "StableRow"
       },
-      "offset": {
-        "OPTION": "I32"
-      }
+      "offset": "I32"
     }
   },
   "ConstantRows": {

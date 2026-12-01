@@ -1405,13 +1405,12 @@ impl HirScalarExpr {
                 offset.reduce(column_types);
                 let mut default = default.clone();
                 default.reduce(column_types);
+                // A NULL `offset`, which makes every result NULL, stays per row: it is too
+                // rare to be worth an optional field in `ConstantLagLeadArgs`.
                 match (offset.as_literal(), default.as_literal()) {
-                    (Some(Ok(offset)), Some(Ok(default))) => {
+                    (Some(Ok(Datum::Int32(offset))), Some(Ok(default))) => {
                         *constant_args = Some(mz_expr::ConstantLagLeadArgs {
-                            offset: match offset {
-                                Datum::Null => None,
-                                offset => Some(offset.unwrap_int32()),
-                            },
+                            offset,
                             default: StableRow(Row::pack([default])),
                         });
                         value.clone()

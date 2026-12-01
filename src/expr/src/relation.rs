@@ -3172,12 +3172,7 @@ impl AggregateExpr {
         let (expr, offset, default_value) = match constant_args {
             Some(ConstantLagLeadArgs { offset, default }) => (
                 encoded_args,
-                match offset {
-                    Some(offset) => {
-                        MirScalarExpr::literal_ok(Datum::Int32(*offset), ReprScalarType::Int32)
-                    }
-                    None => MirScalarExpr::literal_null(ReprScalarType::Int32),
-                },
+                MirScalarExpr::literal_ok(Datum::Int32(*offset), ReprScalarType::Int32),
                 MirScalarExpr::literal_from_single_element_row(
                     default.0.clone(),
                     return_type.clone(),

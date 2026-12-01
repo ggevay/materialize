@@ -792,7 +792,7 @@ fn lag_lead_arg_unwrapper<'a>(
         .as_ref()
         .map(|ConstantLagLeadArgs { offset, default }| {
             (
-                offset.map_or(Datum::Null, Datum::Int32),
+                Datum::Int32(*offset),
                 temp_storage.make_datum(|packer| packer.push(default.unpack_first())),
             )
         });
@@ -1950,7 +1950,7 @@ pub enum LagLeadType {
 }
 
 /// The `offset` and `default` arguments of a `lag`/`lead` call, when both are
-/// known at planning time.
+/// known at planning time and `offset` is not NULL.
 ///
 /// `lag`/`lead` normally read all three of their arguments out of a per-row
 /// `(value, offset, default)` record, which means two plan-time constants are
@@ -1969,9 +1969,7 @@ pub enum LagLeadType {
     Hash
 )]
 pub struct ConstantLagLeadArgs {
-    /// The `offset` argument; `None` is SQL NULL, for which `lag`/`lead`
-    /// returns NULL for every row.
-    pub offset: Option<i32>,
+    pub offset: i32,
     /// The `default` argument, as a single-datum row.
     ///
     /// A [`StableRow`] because `AggregateFunc` is part of the stable LIR
@@ -3484,8 +3482,7 @@ where
                 // are redacted along with every other literal in the plan.
                 if let Some(ConstantLagLeadArgs { offset, default }) = constant_args {
                     f.write_str("offset=")?;
-                    self.mode
-                        .humanize_datum(offset.map_or(Datum::Null, Datum::Int32), f)?;
+                    self.mode.humanize_datum(Datum::Int32(*offset), f)?;
                     f.write_str(", default=")?;
                     self.mode.humanize_datum(default.unpack_first(), f)?;
                     f.write_str(", ")?;
