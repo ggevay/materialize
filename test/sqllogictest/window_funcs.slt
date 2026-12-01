@@ -2399,6 +2399,112 @@ Target cluster: quickstart
 EOF
 
 statement ok
+CREATE TABLE t_enc2(x int, b bigint, n numeric);
+
+# A default coerced to the value's type is a cast of a literal, which is still a constant: hoisted.
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH(humanized expressions) AS VERBOSE TEXT FOR
+SELECT lag(b, 1, 0) OVER (ORDER BY x), lag(n, 2, 0) OVER (ORDER BY x) FROM t_enc2
+----
+Explained Query:
+  Project (#4, #3)
+    Map (record_get[0](#1), record_get[0](#2), record_get[1](#2))
+      FlatMap unnest_list(#0{fused_value_window_func})
+        Reduce aggregates=[fused_value_window_func[lag[offset=2, default=0, order_by=[#0{x} asc nulls_last]], lag[offset=1, default=0, order_by=[#0{x} asc nulls_last]] order_by=[#0{x} asc nulls_last]](row(row(row(#0{x}, #1{b}, #2{n}), row(#2{n}, #1{b})), #0{x}))]
+          ReadStorage materialize.public.t_enc2
+
+Source materialize.public.t_enc2
+
+Target cluster: quickstart
+
+EOF
+
+# A constant expression as the offset, and a string literal coerced to the value's type: hoisted.
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH(humanized expressions) AS VERBOSE TEXT FOR
+SELECT lag(x, 1 + 1, '5') OVER (ORDER BY x) FROM t_enc2
+----
+Explained Query:
+  Project (#2)
+    Map (record_get[0](#1))
+      FlatMap unnest_list(#0{lag})
+        Reduce aggregates=[lag[offset=2, default=5, order_by=[#0{x} asc nulls_last]](row(row(row(#0{x}, #1{b}, #2{n}), #0{x}), #0{x}))]
+          ReadStorage materialize.public.t_enc2
+
+Source materialize.public.t_enc2
+
+Target cluster: quickstart
+
+EOF
+
+# A default that reduces to an error stays per row, so the error is raised only when the input has rows.
+query T multiline
+EXPLAIN DECORRELATED PLAN WITH(humanized expressions) AS VERBOSE TEXT FOR
+SELECT lag(x, 1, 1/0) OVER (ORDER BY x) FROM t_enc2
+----
+Project (#4)
+  Map (#3)
+    Project (#2..=#5)
+      Map (record_get[0](record_get[1](#1)), record_get[1](record_get[1](#1)), record_get[2](record_get[1](#1)), record_get[0](#1))
+        FlatMap unnest_list(#0{lag})
+          Reduce aggregates=[lag[order_by=[#0{x} asc nulls_last]](row(row(row(#0{x}, #1{b}, #2{n}), row(#0{x}, 1, (1 / 0))), #0{x}))]
+            CrossJoin
+              Constant
+                - ()
+              Get materialize.public.t_enc2
+
+Target cluster: quickstart
+
+EOF
+
+query I
+SELECT lag(x, 1, 1/0) OVER (ORDER BY x) FROM t_enc2
+----
+
+
+# A subquery default is a column of the window's input when the arguments are lowered: not hoisted.
+query T multiline
+EXPLAIN OPTIMIZED PLAN WITH(humanized expressions) AS VERBOSE TEXT FOR
+SELECT lag(x, 1, (SELECT 0)) OVER (ORDER BY x) FROM t_enc2
+----
+Explained Query:
+  Project (#2)
+    Map (record_get[0](#1))
+      FlatMap unnest_list(#0{lag})
+        Reduce aggregates=[lag[order_by=[#0{x} asc nulls_last]](row(row(row(#0{x}, #1{b}, #2{n}, #0{x}, #1{b}, #2{n}, 0), row(#0{x}, 1, 0)), #0{x}))]
+          ReadStorage materialize.public.t_enc2
+
+Source materialize.public.t_enc2
+
+Target cluster: quickstart
+
+EOF
+
+statement ok
+INSERT INTO t_enc2 VALUES (1, 10, 1.5), (2, 20, 2.5), (3, 30, 3.5);
+
+query IIT
+SELECT x, lag(b, 1, 0) OVER (ORDER BY x), (lead(n, 1, -1) OVER (ORDER BY x))::text FROM t_enc2 ORDER BY x
+----
+1  0  2.5
+2  10  3.5
+3  20  -1
+
+# A coerced default over a unique input, where `on_unique` turns the call into a scalar expression.
+query II
+SELECT x, lag(b, 1, 0) OVER (PARTITION BY x ORDER BY x) FROM (SELECT x, max(b) AS b FROM t_enc2 GROUP BY x) ORDER BY x
+----
+1  0
+2  0
+3  0
+
+query error division by zero
+SELECT lag(x, 1, 1/0) OVER (ORDER BY x) FROM t_enc2
+
+statement ok
+DROP TABLE t_enc2;
+
+statement ok
 DROP TABLE t_enc;
 
 ## lag/lead ignore nulls
