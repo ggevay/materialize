@@ -12,7 +12,10 @@
 //! Note: the implementation of consistency checks should favor simplicity over performance, to
 //! make it as easy as possible to understand what a given check is doing.
 
+use std::collections::BTreeMap;
+
 use mz_controller_types::{ClusterId, ReplicaId};
+use mz_ore::collections::HashSet;
 use mz_repr::role_id::RoleId;
 use mz_repr::{CatalogItemId, GlobalId};
 use mz_sql::catalog::{CatalogItem, DefaultPrivilegeObject};
@@ -58,9 +61,19 @@ impl CatalogInconsistencies {
     }
 }
 
+/// Inputs to the last successful CREATE SQL check for each item.
+pub(crate) type CheckedCreateSql = BTreeMap<CatalogItemId, [String; 4]>;
+
 impl CatalogState {
     /// Checks the [`CatalogState`] to make sure we're internally consistent.
     pub fn check_consistency(&self) -> Result<(), Box<CatalogInconsistencies>> {
+        self.check_consistency_with_cache(None)
+    }
+
+    pub(crate) fn check_consistency_with_cache(
+        &self,
+        checked_sql: Option<&mut CheckedCreateSql>,
+    ) -> Result<(), Box<CatalogInconsistencies>> {
         let mut inconsistencies = CatalogInconsistencies::default();
 
         if let Err(internal_fields) = self.check_internal_fields() {
@@ -75,7 +88,7 @@ impl CatalogState {
         if let Err(dependencies) = self.check_object_dependencies() {
             inconsistencies.object_dependencies = dependencies;
         }
-        if let Err(items) = self.check_items() {
+        if let Err(items) = self.check_items(checked_sql) {
             inconsistencies.items = items;
         }
 
@@ -380,6 +393,18 @@ impl CatalogState {
     fn check_object_dependencies(&self) -> Result<(), Vec<ObjectDependencyInconsistency>> {
         let mut dependency_inconsistencies = vec![];
 
+        // Many views can depend on one table. Index its reverse edges once per check.
+        let mut references = HashSet::new();
+        let mut uses = HashSet::new();
+        for (&id, entry) in &self.entry_by_id {
+            for &dependent in entry.referenced_by() {
+                references.insert((id, dependent));
+            }
+            for &dependent in entry.used_by() {
+                uses.insert((id, dependent));
+            }
+        }
+
         for (id, entry) in &self.entry_by_id {
             for referenced_id in entry.references().items() {
                 let Some(referenced_entry) = self.entry_by_id.get(referenced_id) else {
@@ -389,7 +414,7 @@ impl CatalogState {
                     });
                     continue;
                 };
-                if !referenced_entry.referenced_by().contains(id) && referenced_entry.id() != *id {
+                if !references.contains(&(*referenced_id, *id)) && referenced_entry.id() != *id {
                     dependency_inconsistencies.push(
                         ObjectDependencyInconsistency::InconsistentUsedBy {
                             object_a: *id,
@@ -406,7 +431,7 @@ impl CatalogState {
                     });
                     continue;
                 };
-                if !used_entry.used_by().contains(id) && used_entry.id() != *id {
+                if !uses.contains(&(used_id, *id)) && used_entry.id() != *id {
                     dependency_inconsistencies.push(
                         ObjectDependencyInconsistency::InconsistentUsedBy {
                             object_a: *id,
@@ -470,7 +495,13 @@ impl CatalogState {
     /// * The names in the returned `Statement`, must match that of the parent struct.
     /// * The item from the parsed `create_sql` must be fully qualified.
     ///
-    fn check_items(&self) -> Result<(), Vec<ItemInconsistency>> {
+    fn check_items(
+        &self,
+        mut checked_sql: Option<&mut CheckedCreateSql>,
+    ) -> Result<(), Vec<ItemInconsistency>> {
+        if let Some(cache) = checked_sql.as_deref_mut() {
+            cache.retain(|id, _| self.entry_by_id.contains_key(id));
+        }
         let mut item_inconsistencies = vec![];
 
         for (db_id, db) in &self.database_by_id {
@@ -515,6 +546,20 @@ impl CatalogState {
                             entry_name: entry.name().clone(),
                         });
                     }
+                    let inputs = [
+                        db.name.as_str(),
+                        &schema.name.schema,
+                        &entry.name().item,
+                        entry.create_sql(),
+                    ];
+                    if checked_sql
+                        .as_ref()
+                        .and_then(|cache| cache.get(item_id))
+                        .is_some_and(|previous| previous == &inputs)
+                    {
+                        continue;
+                    }
+                    let errors_before = item_inconsistencies.len();
                     let statement = match mz_sql::parse::parse(entry.create_sql()) {
                         Ok(mut statements) if statements.len() == 1 => {
                             let statement = statements.pop().expect("checked length");
@@ -628,6 +673,11 @@ impl CatalogState {
                             }
                         }
                         _ => (),
+                    }
+                    if let Some(cache) = checked_sql.as_deref_mut()
+                        && item_inconsistencies.len() == errors_before
+                    {
+                        cache.insert(*item_id, inputs.map(str::to_owned));
                     }
                 }
             }

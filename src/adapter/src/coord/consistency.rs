@@ -43,10 +43,16 @@ impl CoordinatorInconsistencies {
 impl Coordinator {
     /// Checks the [`Coordinator`] to make sure we're internally consistent.
     #[instrument(name = "coord::check_consistency")]
-    pub fn check_consistency(&self) -> Result<(), CoordinatorInconsistencies> {
+    pub fn check_consistency(&mut self) -> Result<(), CoordinatorInconsistencies> {
         let mut inconsistencies = CoordinatorInconsistencies::default();
 
-        if let Err(catalog_inconsistencies) = self.catalog().state().check_consistency() {
+        let checked_sql =
+            mz_ore::assert::soft_assertions_enabled().then_some(&mut self.checked_create_sql);
+        if let Err(catalog_inconsistencies) = self
+            .catalog
+            .state()
+            .check_consistency_with_cache(checked_sql)
+        {
             inconsistencies.catalog_inconsistencies = catalog_inconsistencies;
         }
 
