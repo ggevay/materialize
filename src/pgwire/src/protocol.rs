@@ -23,7 +23,7 @@ use itertools::Itertools;
 use mz_adapter::client::{RecordFirstRowStream, redact_sql_for_logging};
 use mz_adapter::session::{
     EndTransactionAction, InProgressRows, LifecycleTimestamps, PortalRefMut, PortalState, Session,
-    SessionConfig, TransactionStatus,
+    SessionConfig, TransactionCode, TransactionStatus,
 };
 use mz_adapter::statement_logging::{StatementEndedExecutionReason, StatementExecutionStrategy};
 use mz_adapter::{
@@ -2167,8 +2167,14 @@ where
         let reverted_parameters = mem::take(&mut self.reverted_parameters);
         self.send_parameter_statuses(reverted_parameters).await?;
         let txn_state = self.adapter_client.session().transaction().into();
+        let idle = matches!(txn_state, TransactionCode::Idle);
         self.send(BackendMessage::ReadyForQuery(txn_state)).await?;
-        self.flush().await
+        let state = self.flush().await?;
+        // A transaction keeps its buffers, so that paging a portal across `Sync` reuses them.
+        if idle {
+            self.conn.release_large_buffers();
+        }
+        Ok(state)
     }
 
     #[allow(clippy::too_many_arguments)]
