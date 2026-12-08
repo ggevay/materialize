@@ -133,6 +133,43 @@ FROM (VALUES (4)) AS outer_t(x);
 4
 1
 
+# SQL-924: catalog-only functions on the right side of a join.
+query II
+SELECT * FROM (VALUES (5)) AS t(x) CROSS JOIN mod(x, 2);
+----
+5
+1
+
+query II
+SELECT * FROM (VALUES (5)) AS t(x) JOIN mod(x, 2) AS r ON r = 1;
+----
+5
+1
+
+query II
+SELECT * FROM (VALUES (5)) AS t(x) LEFT JOIN mod(x, 2) AS r ON r = 0;
+----
+5
+NULL
+
+query II
+SELECT * FROM (VALUES (5)) AS t(x) RIGHT JOIN mod(7, 2) AS r ON true;
+----
+5
+1
+
+query II
+SELECT * FROM (VALUES (5)) AS t(x) FULL JOIN mod(7, 2) AS r ON true;
+----
+5
+1
+
+query error column "x" cannot be referenced from this part of the query: the combining JOIN type must be INNER or LEFT for a LATERAL reference
+SELECT * FROM (VALUES (5)) AS t(x) RIGHT JOIN mod(x, 2) AS r ON true;
+
+query error aggregate functions are not supported in functions in FROM
+SELECT * FROM (VALUES (5)) AS t(x) CROSS JOIN avg(x);
+
 # Aliases
 query I colnames
 SELECT x FROM mod(3,4) AS x;

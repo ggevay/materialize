@@ -540,51 +540,52 @@ impl<'ast> VisitMut<'ast, Aug> for FuncRewriter<'_> {
         }
     }
 
-    fn visit_table_with_joins_mut(&mut self, item: &'ast mut TableWithJoins<Aug>) {
-        visit_mut::visit_table_with_joins_mut(self, item);
-        match &mut item.relation {
+    fn visit_table_factor_mut(&mut self, factor: &'ast mut TableFactor<Aug>) {
+        visit_mut::visit_table_factor_mut(self, factor);
+        let (function, alias, with_ordinality) = match factor {
             TableFactor::Function {
                 function,
                 alias,
                 with_ordinality,
-            } => {
-                self.rewriting_table_factor = true;
-                // Functions that get rewritten must be rewritten as exprs
-                // because their catalog functions cannot be planned.
-                if let Some((ident, expr)) = self.rewrite_function(function) {
-                    let mut select = Select::default().project(SelectItem::Expr {
-                        expr,
-                        alias: Some(match &alias {
-                            Some(TableAlias { name, columns, .. }) => {
-                                columns.get(0).unwrap_or(name).clone()
-                            }
-                            None => ident,
-                        }),
-                    });
-
-                    if *with_ordinality {
-                        select = select.project(SelectItem::Expr {
-                            expr: Expr::Value(Value::Number("1".into())),
-                            alias: Some(ident!(ORDINALITY_COL_NAME)),
-                        });
+            } => (&*function, &*alias, *with_ordinality),
+            _ => return,
+        };
+        self.rewriting_table_factor = true;
+        let rewritten = self.rewrite_function(function);
+        self.rewriting_table_factor = false;
+        // Functions that get rewritten must be rewritten as exprs
+        // because their catalog functions cannot be planned.
+        if let Some((ident, expr)) = rewritten {
+            let mut select = Select::default().project(SelectItem::Expr {
+                expr,
+                alias: Some(match alias {
+                    Some(TableAlias { name, columns, .. }) => {
+                        columns.get(0).unwrap_or(name).clone()
                     }
+                    None => ident,
+                }),
+            });
 
-                    item.relation = TableFactor::Derived {
-                        // Functions in FROM are implicitly lateral.
-                        lateral: true,
-                        subquery: Box::new(Query {
-                            ctes: mz_sql_parser::ast::CteBlock::Simple(vec![]),
-                            body: mz_sql_parser::ast::SetExpr::Select(Box::new(select)),
-                            order_by: vec![],
-                            limit: None,
-                            offset: None,
-                        }),
-                        alias: alias.clone(),
-                    }
-                }
-                self.rewriting_table_factor = false;
+            if with_ordinality {
+                select = select.project(SelectItem::Expr {
+                    expr: Expr::Value(Value::Number("1".into())),
+                    alias: Some(ident!(ORDINALITY_COL_NAME)),
+                });
             }
-            _ => {}
+
+            let alias = alias.clone();
+            *factor = TableFactor::Derived {
+                // Functions in FROM are implicitly lateral.
+                lateral: true,
+                subquery: Box::new(Query {
+                    ctes: mz_sql_parser::ast::CteBlock::Simple(vec![]),
+                    body: mz_sql_parser::ast::SetExpr::Select(Box::new(select)),
+                    order_by: vec![],
+                    limit: None,
+                    offset: None,
+                }),
+                alias,
+            }
         }
     }
 
