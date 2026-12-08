@@ -548,6 +548,31 @@ impl<'ast> VisitMut<'ast, Aug> for FuncRewriter<'_> {
                 alias,
                 with_ordinality,
             } => (&*function, &*alias, *with_ordinality),
+            TableFactor::RowsFrom {
+                functions,
+                alias,
+                with_ordinality,
+            } => match &functions[..] {
+                // `ROWS FROM` with one function is planned like the bare
+                // function.
+                [function] => (function, &*alias, *with_ordinality),
+                functions => {
+                    // A subquery cannot stand in for one of several functions.
+                    for function in functions {
+                        if let Some((ident, _)) = self.rewrite_function(function) {
+                            if self.status.is_ok() {
+                                self.status = Err(PlanError::Unsupported {
+                                    feature: format!(
+                                        "{ident} in ROWS FROM with multiple functions"
+                                    ),
+                                    discussion_no: None,
+                                });
+                            }
+                        }
+                    }
+                    return;
+                }
+            },
             _ => return,
         };
         self.rewriting_table_factor = true;
