@@ -555,17 +555,6 @@ impl EquivalenceClasses {
             (Column(_, _), _) => Less,
             (_, Column(_, _)) => Greater,
             (x, y) => {
-                // NOTE: An expression containing an unmaterializable call (e.g., `mz_now()`)
-                // must not become the representative while an alternative without one exists.
-                //
-                // If both have MVs, we'll default to a size measure (but rendering will fail if
-                // unmaterializable functions end up in inappropriate places, like a `Map` or
-                // an aggregate).
-                match (x.contains_unmaterializable(), y.contains_unmaterializable()) {
-                    (false, true) => return Less,
-                    (true, false) => return Greater,
-                    _ => {}
-                }
                 // General expressions should be ordered by their size,
                 // to ensure we only simplify expressions by substitution.
                 // If same size, then fall back to the expressions' Ord.
@@ -1184,11 +1173,22 @@ pub trait ExpressionReducer {
     }
 }
 
+/// Whether replacing `old` with the equivalent `new` would put an unmaterializable call, such as
+/// `mz_now()`, into an expression that has none.
+///
+/// The [`ExpressionReducer`] implementations refuse such replacements. A maintained dataflow can
+/// evaluate `mz_now()` only in a temporal filter, and lowering to LIR panics on it elsewhere, for
+/// example in a `Map` or an aggregate. Representatives are chosen by size, so `mz_now()` often
+/// represents a class that also holds the expression it is compared with.
+fn introduces_unmaterializable(old: &MirScalarExpr, new: &MirScalarExpr) -> bool {
+    new.contains_unmaterializable() && !old.contains_unmaterializable()
+}
+
 impl ExpressionReducer for BTreeMap<&MirScalarExpr, &MirScalarExpr> {
     /// Perform any exact replacement for `expr`, report if it had an effect.
     fn replace(&self, expr: &mut MirScalarExpr) -> bool {
         if let Some(other) = self.get(expr) {
-            if other != &expr {
+            if other != &expr && !introduces_unmaterializable(expr, other) {
                 expr.clone_from(other);
                 return true;
             }
@@ -1201,7 +1201,7 @@ impl ExpressionReducer for BTreeMap<MirScalarExpr, MirScalarExpr> {
     /// Perform any exact replacement for `expr`, report if it had an effect.
     fn replace(&self, expr: &mut MirScalarExpr) -> bool {
         if let Some(other) = self.get(expr) {
-            if other != expr {
+            if other != expr && !introduces_unmaterializable(expr, other) {
                 expr.clone_from(other);
                 return true;
             }
