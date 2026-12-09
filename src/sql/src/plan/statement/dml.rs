@@ -60,7 +60,7 @@ use crate::plan::statement::show::ShowSelect;
 use crate::plan::statement::{StatementContext, StatementDesc, ddl};
 use crate::plan::{
     self, CopyFromFilter, CopyToPlan, CreateSinkPlan, ExplainPushdownPlan, ExplainSinkSchemaPlan,
-    ExplainTimestampPlan, HirRelationExpr, side_effecting_func, transform_ast,
+    ExplainTimestampPlan, HirRelationExpr, HirScalarExpr, side_effecting_func, transform_ast,
 };
 use crate::plan::{
     CopyFormat, CopyFromPlan, ExplainPlanPlan, InsertPlan, MutationKind, Params, Plan, PlanError,
@@ -2250,7 +2250,25 @@ pub fn plan_copy(
                 }
             };
 
-            let (plan, desc) = plan_select_inner(scx, stmt, &Params::empty(), None)?;
+            let (mut plan, desc) = plan_select_inner(scx, stmt, &Params::empty(), None)?;
+            // The export dataflow never applies `plan.finishing`, so LIMIT and OFFSET
+            // have to become a `TopK`.
+            let finishing =
+                std::mem::replace(&mut plan.finishing, RowSetFinishing::trivial(desc.arity()));
+            if !finishing.is_trivial(plan.source.arity()) {
+                let int64 = |v| HirScalarExpr::literal(Datum::Int64(v), SqlScalarType::Int64);
+                let offset = i64::try_from(finishing.offset).expect("OFFSET is planned as an i64");
+                plan.source = plan
+                    .source
+                    .top_k(
+                        vec![],
+                        finishing.order_by,
+                        finishing.limit.map(|limit| int64(*limit)),
+                        int64(offset),
+                        None,
+                    )
+                    .project(finishing.project);
+            }
             plan_copy_to_expr(scx, plan, desc, to_expr, format, options)
         }
         _ => sql_bail!("COPY {} {} not supported", direction, target),
