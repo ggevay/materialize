@@ -79,10 +79,6 @@ use imbl::OrdMap;
 use mz_auth::user::ExternalUserMetadata;
 use mz_build_info::BuildInfo;
 use mz_dyncfg::{ConfigSet, ConfigType, ConfigUpdates, ConfigVal, ParameterScope};
-use mz_persist_client::cfg::{
-    CRDB_CONNECT_TIMEOUT, CRDB_KEEPALIVES_IDLE, CRDB_KEEPALIVES_INTERVAL, CRDB_KEEPALIVES_RETRIES,
-    CRDB_TCP_USER_TIMEOUT,
-};
 use mz_pgrepr::TextEncodeSettings;
 use mz_repr::adt::numeric::Numeric;
 use mz_repr::adt::timestamp::CheckedTimestamp;
@@ -2413,128 +2409,10 @@ impl SystemVars {
         *self.expect_value(&OPTIMIZER_E2E_LATENCY_WARNING_THRESHOLD)
     }
 
-    /// Returns whether the named variable is a controller configuration parameter.
-    pub fn is_controller_config_var(&self, name: &str) -> bool {
-        self.is_dyncfg_var(name)
-    }
-
-    /// Returns whether the named variable is a compute configuration parameter
-    /// (things that go in `ComputeParameters` and are sent to replicas via `UpdateConfiguration`
-    /// commands).
-    pub fn is_compute_config_var(&self, name: &str) -> bool {
-        name == MAX_RESULT_SIZE.name() || self.is_dyncfg_var(name) || is_tracing_var(name)
-    }
-
-    /// Returns whether the named variable is a metrics configuration parameter
-    pub fn is_metrics_config_var(&self, name: &str) -> bool {
-        self.is_dyncfg_var(name)
-    }
-
-    /// Returns whether the named variable is a storage configuration parameter.
-    pub fn is_storage_config_var(&self, name: &str) -> bool {
-        name == PG_SOURCE_CONNECT_TIMEOUT.name()
-            || name == PG_SOURCE_TCP_KEEPALIVES_IDLE.name()
-            || name == PG_SOURCE_TCP_KEEPALIVES_INTERVAL.name()
-            || name == PG_SOURCE_TCP_KEEPALIVES_RETRIES.name()
-            || name == PG_SOURCE_TCP_USER_TIMEOUT.name()
-            || name == PG_SOURCE_TCP_CONFIGURE_SERVER.name()
-            || name == PG_SOURCE_SNAPSHOT_STATEMENT_TIMEOUT.name()
-            || name == PG_SOURCE_WAL_SENDER_TIMEOUT.name()
-            || name == PG_SOURCE_SNAPSHOT_COLLECT_STRICT_COUNT.name()
-            || name == MYSQL_SOURCE_TCP_KEEPALIVE.name()
-            || name == MYSQL_SOURCE_SNAPSHOT_MAX_EXECUTION_TIME.name()
-            || name == MYSQL_SOURCE_SNAPSHOT_LOCK_WAIT_TIMEOUT.name()
-            || name == MYSQL_SOURCE_SNAPSHOT_WAIT_TIMEOUT.name()
-            || name == MYSQL_SOURCE_CONNECT_TIMEOUT.name()
-            || name == ENABLE_STORAGE_SHARD_FINALIZATION.name()
-            || name == SSH_CHECK_INTERVAL.name()
-            || name == SSH_CONNECT_TIMEOUT.name()
-            || name == SSH_KEEPALIVES_IDLE.name()
-            || name == KAFKA_SOCKET_KEEPALIVE.name()
-            || name == KAFKA_SOCKET_TIMEOUT.name()
-            || name == KAFKA_TRANSACTION_TIMEOUT.name()
-            || name == KAFKA_SOCKET_CONNECTION_SETUP_TIMEOUT.name()
-            || name == KAFKA_FETCH_METADATA_TIMEOUT.name()
-            || name == KAFKA_PROGRESS_RECORD_FETCH_TIMEOUT.name()
-            || name == STORAGE_DATAFLOW_MAX_INFLIGHT_BYTES.name()
-            || name == STORAGE_DATAFLOW_MAX_INFLIGHT_BYTES_TO_CLUSTER_SIZE_FRACTION.name()
-            || name == STORAGE_DATAFLOW_MAX_INFLIGHT_BYTES_DISK_ONLY.name()
-            || name == STORAGE_SHRINK_UPSERT_UNUSED_BUFFERS_BY_RATIO.name()
-            || name == STORAGE_RECORD_SOURCE_SINK_NAMESPACED_ERRORS.name()
-            || name == STORAGE_STATISTICS_INTERVAL.name()
-            || name == STORAGE_STATISTICS_COLLECTION_INTERVAL.name()
-            || name == USER_STORAGE_MANAGED_COLLECTIONS_BATCH_DURATION.name()
-            || is_upsert_rocksdb_config_var(name)
-            || self.is_dyncfg_var(name)
-            || is_tracing_var(name)
-    }
-
     /// Returns whether the named variable is a dyncfg configuration parameter.
     pub fn is_dyncfg_var(&self, name: &str) -> bool {
         self.dyncfgs.entries().any(|e| name == e.name())
     }
-}
-
-pub fn is_tracing_var(name: &str) -> bool {
-    name == LOGGING_FILTER.name()
-        || name == LOGGING_FILTER_DEFAULTS.name()
-        || name == OPENTELEMETRY_FILTER.name()
-        || name == OPENTELEMETRY_FILTER_DEFAULTS.name()
-        || name == SENTRY_FILTERS.name()
-}
-
-/// Returns whether the named variable is a caching configuration parameter.
-pub fn is_secrets_caching_var(name: &str) -> bool {
-    name == WEBHOOKS_SECRETS_CACHING_TTL_SECS.name()
-}
-
-fn is_upsert_rocksdb_config_var(name: &str) -> bool {
-    name == upsert_rocksdb::UPSERT_ROCKSDB_COMPACTION_STYLE.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_OPTIMIZE_COMPACTION_MEMTABLE_BUDGET.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_LEVEL_COMPACTION_DYNAMIC_LEVEL_BYTES.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_UNIVERSAL_COMPACTION_RATIO.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_PARALLELISM.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_COMPRESSION_TYPE.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_BOTTOMMOST_COMPRESSION_TYPE.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_BATCH_SIZE.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_STATS_LOG_INTERVAL_SECONDS.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_STATS_PERSIST_INTERVAL_SECONDS.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_POINT_LOOKUP_BLOCK_CACHE_SIZE_MB.name()
-        || name == upsert_rocksdb::UPSERT_ROCKSDB_SHRINK_ALLOCATED_BUFFERS_BY_RATIO.name()
-}
-
-/// Returns whether the named variable is a (Postgres/CRDB) timestamp oracle
-/// configuration parameter.
-pub fn is_timestamp_oracle_config_var(name: &str) -> bool {
-    name == PG_TIMESTAMP_ORACLE_CONNECTION_POOL_MAX_SIZE.name()
-        || name == PG_TIMESTAMP_ORACLE_CONNECTION_POOL_MAX_WAIT.name()
-        || name == PG_TIMESTAMP_ORACLE_CONNECTION_POOL_TTL.name()
-        || name == PG_TIMESTAMP_ORACLE_CONNECTION_POOL_TTL_STAGGER.name()
-        || name == CRDB_CONNECT_TIMEOUT.name()
-        || name == CRDB_TCP_USER_TIMEOUT.name()
-        || name == CRDB_KEEPALIVES_IDLE.name()
-        || name == CRDB_KEEPALIVES_INTERVAL.name()
-        || name == CRDB_KEEPALIVES_RETRIES.name()
-        || name == mz_adapter_types::dyncfgs::PG_TIMESTAMP_ORACLE_STATEMENT_TIMEOUT.name()
-}
-
-/// Returns whether the named variable is a cluster scheduling config
-pub fn is_cluster_scheduling_var(name: &str) -> bool {
-    name == cluster_scheduling::CLUSTER_MULTI_PROCESS_REPLICA_AZ_AFFINITY_WEIGHT.name()
-        || name == cluster_scheduling::CLUSTER_SOFTEN_REPLICATION_ANTI_AFFINITY.name()
-        || name == cluster_scheduling::CLUSTER_SOFTEN_REPLICATION_ANTI_AFFINITY_WEIGHT.name()
-        || name == cluster_scheduling::CLUSTER_ENABLE_TOPOLOGY_SPREAD.name()
-        || name == cluster_scheduling::CLUSTER_TOPOLOGY_SPREAD_IGNORE_NON_SINGULAR_SCALE.name()
-        || name == cluster_scheduling::CLUSTER_TOPOLOGY_SPREAD_MAX_SKEW.name()
-        || name == cluster_scheduling::CLUSTER_TOPOLOGY_SPREAD_MIN_DOMAINS.name()
-        || name == cluster_scheduling::CLUSTER_TOPOLOGY_SPREAD_SOFT.name()
-        || name == cluster_scheduling::CLUSTER_SOFTEN_AZ_AFFINITY.name()
-        || name == cluster_scheduling::CLUSTER_SOFTEN_AZ_AFFINITY_WEIGHT.name()
-}
-
-/// Returns whether the named variable is an HTTP server related config var.
-pub fn is_http_config_var(name: &str) -> bool {
-    name == WEBHOOK_CONCURRENT_REQUEST_LIMIT.name()
 }
 
 /// Whether `name` is a system parameter that sessions copy at connect time.

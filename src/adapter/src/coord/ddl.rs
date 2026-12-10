@@ -10,7 +10,7 @@
 //! This module encapsulates all of the [`Coordinator`]'s logic for creating, dropping,
 //! and altering objects.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ use mz_ore::tracing::OpenTelemetryContext;
 use mz_repr::adt::numeric::Numeric;
 use mz_repr::{CatalogItemId, GlobalId, Timestamp};
 use mz_sql::session::metadata::SessionMetadata;
-use mz_sql::session::vars::{self, DEFAULT_TIMESTAMP_INTERVAL, SystemVars, Var};
+use mz_sql::session::vars::SystemVars;
 use mz_storage_client::controller::{CollectionDescription, DataSource, ExportDescription};
 use mz_storage_types::connections::inline::IntoInlineConnection;
 use mz_storage_types::read_policy::ReadPolicy;
@@ -1092,100 +1092,33 @@ impl Coordinator {
         Ok((builtin_update_notify, catalog_updates))
     }
 
-    /// Refreshes runtime configuration from committed parameter changes.
-    pub(super) async fn apply_system_configuration_updates(&mut self, names: &BTreeSet<String>) {
-        let mut update_metrics_config = false;
-        let mut update_tracing_config = false;
-        let mut update_controller_config = false;
-        let mut update_compute_config = false;
-        let mut update_storage_config = false;
-        let mut update_timestamp_oracle_config = false;
-        let mut update_metrics_retention = false;
-        let mut update_secrets_caching_config = false;
-        let mut update_cluster_scheduling_config = false;
-        let mut update_http_config = false;
-        let mut update_advance_timelines_interval = false;
-        let mut update_optimizer_e2e_latency_warning_threshold = false;
-        let mut reconcile_metric_sinks = false;
-        for name in names {
-            update_metrics_config |= self
-                .catalog
-                .state()
-                .system_config()
-                .is_metrics_config_var(name);
-            update_tracing_config |= vars::is_tracing_var(name);
-            update_controller_config |= self
-                .catalog
-                .state()
-                .system_config()
-                .is_controller_config_var(name);
-            update_compute_config |= self
-                .catalog
-                .state()
-                .system_config()
-                .is_compute_config_var(name);
-            update_storage_config |= self
-                .catalog
-                .state()
-                .system_config()
-                .is_storage_config_var(name);
-            update_timestamp_oracle_config |= vars::is_timestamp_oracle_config_var(name);
-            update_metrics_retention |= name == vars::METRICS_RETENTION.name();
-            update_secrets_caching_config |= vars::is_secrets_caching_var(name);
-            update_cluster_scheduling_config |= vars::is_cluster_scheduling_var(name);
-            update_http_config |= vars::is_http_config_var(name);
-            update_advance_timelines_interval |= name == DEFAULT_TIMESTAMP_INTERVAL.name();
-            update_optimizer_e2e_latency_warning_threshold |=
-                name == vars::OPTIMIZER_E2E_LATENCY_WARNING_THRESHOLD.name();
-            reconcile_metric_sinks |= name == vars::DISABLED_METRIC_SINKS.name();
+    /// Re-applies the effective system configuration to every runtime consumer.
+    ///
+    /// Each refresh reads the complete effective configuration, so the call is
+    /// idempotent. It runs for committed changes only. An identical `SET`
+    /// commits none, so each consumer also needs its initial push at bootstrap.
+    pub(super) async fn apply_system_configuration_updates(&mut self) {
+        mz_metrics::update_dyncfg(&self.catalog().system_config().dyncfg_updates());
+        self.update_controller_config();
+        self.update_compute_config();
+        self.update_storage_config();
+        self.update_timestamp_oracle_config();
+        self.update_metrics_retention();
+        self.update_tracing_config();
+        self.update_secrets_caching_config();
+        self.update_cluster_scheduling_config();
+        self.update_http_config();
+        let new_interval = self.catalog().system_config().default_timestamp_interval();
+        if new_interval != self.advance_timelines_interval.period() {
+            self.advance_timelines_interval = tokio::time::interval(new_interval);
         }
-        if update_metrics_config {
-            mz_metrics::update_dyncfg(&self.catalog().system_config().dyncfg_updates());
-        }
-        if update_controller_config {
-            self.update_controller_config();
-        }
-        if update_compute_config {
-            self.update_compute_config();
-        }
-        if update_storage_config {
-            self.update_storage_config();
-        }
-        if update_timestamp_oracle_config {
-            self.update_timestamp_oracle_config();
-        }
-        if update_metrics_retention {
-            self.update_metrics_retention();
-        }
-        if update_tracing_config {
-            self.update_tracing_config();
-        }
-        if update_secrets_caching_config {
-            self.update_secrets_caching_config();
-        }
-        if update_cluster_scheduling_config {
-            self.update_cluster_scheduling_config();
-        }
-        if update_http_config {
-            self.update_http_config();
-        }
-        if update_advance_timelines_interval {
-            let new_interval = self.catalog().system_config().default_timestamp_interval();
-            if new_interval != self.advance_timelines_interval.period() {
-                self.advance_timelines_interval = tokio::time::interval(new_interval);
-            }
-        }
-        if update_optimizer_e2e_latency_warning_threshold {
-            let threshold = self
-                .catalog()
-                .system_config()
-                .optimizer_e2e_latency_warning_threshold();
-            self.optimizer_metrics
-                .set_e2e_optimization_time_log_threshold(threshold);
-        }
-        if reconcile_metric_sinks {
-            self.reconcile_metric_sinks().await;
-        }
+        let threshold = self
+            .catalog()
+            .system_config()
+            .optimizer_e2e_latency_warning_threshold();
+        self.optimizer_metrics
+            .set_e2e_optimization_time_log_threshold(threshold);
+        self.reconcile_metric_sinks().await;
     }
 
     fn track_catalog_audit_events(
