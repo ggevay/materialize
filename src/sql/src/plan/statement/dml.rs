@@ -20,8 +20,8 @@ use mz_arrow_util::builder::ArrowBuilder;
 use mz_expr::{ColumnOrder, RowSetFinishing};
 use mz_ore::error::ErrorExt;
 use mz_ore::num::NonNeg;
-use mz_ore::soft_panic_or_log;
 use mz_ore::str::separated;
+use mz_ore::{soft_assert_or_log, soft_panic_or_log};
 use mz_pgcopy::{CopyCsvFormatParams, CopyFormatParams, CopyTextFormatParams, ends_with_escape};
 use mz_repr::adt::numeric::NumericMaxScale;
 use mz_repr::bytes::ByteSize;
@@ -60,7 +60,7 @@ use crate::plan::statement::show::ShowSelect;
 use crate::plan::statement::{StatementContext, StatementDesc, ddl};
 use crate::plan::{
     self, CopyFromFilter, CopyToPlan, CreateSinkPlan, ExplainPushdownPlan, ExplainSinkSchemaPlan,
-    ExplainTimestampPlan, HirRelationExpr, HirScalarExpr, side_effecting_func, transform_ast,
+    ExplainTimestampPlan, HirRelationExpr, side_effecting_func, transform_ast,
 };
 use crate::plan::{
     CopyFormat, CopyFromPlan, ExplainPlanPlan, InsertPlan, MutationKind, Params, Plan, PlanError,
@@ -215,18 +215,23 @@ pub fn plan_select(
         return Ok(Plan::SideEffectingFunc(f));
     }
 
-    let (plan, _desc) = plan_select_inner(scx, select, params, copy_to)?;
+    let (plan, _desc) = plan_select_inner(scx, select, QueryLifetime::OneShot, params, copy_to)?;
     Ok(Plan::Select(plan))
 }
 
+/// Plans `select` as a [`SelectPlan`] for `lifetime`, and returns it with the description of its
+/// result.
+///
+/// `params` are bound, and the finishing's LIMIT and OFFSET are evaluated to numbers. `copy_to` is
+/// the output format of a `COPY ... TO STDOUT`.
 fn plan_select_inner(
     scx: &StatementContext,
     select: SelectStatement<Aug>,
+    lifetime: QueryLifetime,
     params: &Params,
     copy_to: Option<CopyFormat>,
 ) -> Result<(SelectPlan, RelationDesc), PlanError> {
     let when = query::plan_as_of(scx, select.as_of.clone())?;
-    let lifetime = QueryLifetime::OneShot;
     let query::PlannedRootQuery {
         mut expr,
         desc,
@@ -708,7 +713,8 @@ fn plan_explainee(
             }
         }
         Explainee::Select(select, broken) => {
-            let (plan, desc) = plan_select_inner(scx, *select, params, None)?;
+            let (plan, desc) =
+                plan_select_inner(scx, *select, QueryLifetime::OneShot, params, None)?;
             crate::plan::Explainee::Statement(ExplaineeStatement::Select { broken, plan, desc })
         }
         Explainee::CreateView(mut stmt, broken) => {
@@ -1895,6 +1901,11 @@ fn plan_copy_to_expr(
     format: CopyFormat,
     options: CopyOptionExtracted,
 ) -> Result<Plan, PlanError> {
+    soft_assert_or_log!(
+        select_plan.finishing.is_trivial(desc.arity()),
+        "COPY TO <expr> was planned with a non-trivial finishing: {:?}",
+        select_plan.finishing,
+    );
     let conn_id = match options.aws_connection {
         Some(conn_id) => CatalogItemId::from(conn_id),
         None => sql_bail!("AWS CONNECTION is required for COPY ... TO <expr>"),
@@ -2250,25 +2261,8 @@ pub fn plan_copy(
                 }
             };
 
-            let (mut plan, desc) = plan_select_inner(scx, stmt, &Params::empty(), None)?;
-            // The export dataflow never applies `plan.finishing`, so LIMIT and OFFSET
-            // have to become a `TopK`.
-            let finishing =
-                std::mem::replace(&mut plan.finishing, RowSetFinishing::trivial(desc.arity()));
-            if !finishing.is_trivial(plan.source.arity()) {
-                let int64 = |v| HirScalarExpr::literal(Datum::Int64(v), SqlScalarType::Int64);
-                let offset = i64::try_from(finishing.offset).expect("OFFSET is planned as an i64");
-                plan.source = plan
-                    .source
-                    .top_k(
-                        vec![],
-                        finishing.order_by,
-                        finishing.limit.map(|limit| int64(*limit)),
-                        int64(offset),
-                        None,
-                    )
-                    .project(finishing.project);
-            }
+            let (plan, desc) =
+                plan_select_inner(scx, stmt, QueryLifetime::CopyToExpr, &Params::empty(), None)?;
             plan_copy_to_expr(scx, plan, desc, to_expr, format, options)
         }
         _ => sql_bail!("COPY {} {} not supported", direction, target),

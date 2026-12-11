@@ -1083,7 +1083,8 @@ pub enum CopyFromFilter {
 /// `copy_to` set.)
 #[derive(Debug, Clone)]
 pub struct CopyToPlan {
-    /// The select query plan whose data will be copied to destination uri.
+    /// The select query plan whose data will be copied to destination uri. Its `finishing` is
+    /// trivial, because nothing applies a finishing to the exported data.
     pub select_plan: SelectPlan,
     pub desc: RelationDesc,
     /// The scalar expression to be resolved to get the destination uri.

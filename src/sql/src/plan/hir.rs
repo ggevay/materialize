@@ -2006,6 +2006,7 @@ impl HirRelationExpr {
         }
     }
 
+    /// Replaces `self` with an empty constant and returns the original.
     pub fn take(&mut self) -> HirRelationExpr {
         mem::replace(
             self,
@@ -2425,12 +2426,9 @@ impl HirRelationExpr {
         HirRelationExpr::Constant { rows, typ }
     }
 
-    /// A `RowSetFinishing` can only be directly applied to the result of a one-shot select.
-    /// This function is concerned with maintained queries, e.g., an index or materialized view.
-    /// Instead of directly applying the given `RowSetFinishing`, it converts the `RowSetFinishing`
-    /// to a `TopK`, which it then places at the top of `self`. Additionally, it turns the given
-    /// finishing into a trivial finishing.
-    pub fn finish_maintained(
+    /// Applies `finishing` to `self` as a `TopK` and a projection, and replaces `finishing` with a
+    /// trivial one.
+    pub fn apply_finishing_as_top_k(
         &mut self,
         finishing: &mut RowSetFinishing<HirScalarExpr, HirScalarExpr>,
         group_size_hints: GroupSizeHints,
@@ -2440,21 +2438,16 @@ impl HirRelationExpr {
                 finishing,
                 HirRelationExpr::trivial_row_set_finishing_hir(finishing.project.len()),
             );
-            *self = HirRelationExpr::top_k(
-                std::mem::replace(
-                    self,
-                    HirRelationExpr::Constant {
-                        rows: vec![],
-                        typ: SqlRelationType::new(Vec::new()),
-                    },
-                ),
-                vec![],
-                old_finishing.order_by,
-                old_finishing.limit,
-                old_finishing.offset,
-                group_size_hints.limit_input_group_size,
-            )
-            .project(old_finishing.project);
+            *self = self
+                .take()
+                .top_k(
+                    vec![],
+                    old_finishing.order_by,
+                    old_finishing.limit,
+                    old_finishing.offset,
+                    group_size_hints.limit_input_group_size,
+                )
+                .project(old_finishing.project);
         }
     }
 

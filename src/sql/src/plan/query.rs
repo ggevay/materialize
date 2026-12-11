@@ -111,22 +111,22 @@ use crate::session::vars::ENABLE_WITH_ORDINALITY_LEGACY_FALLBACK;
 use crate::session::vars::{self, FeatureFlag};
 use crate::{ORDINALITY_COL_NAME, normalize};
 
+/// A planned top-level query.
 #[derive(Debug)]
 pub struct PlannedRootQuery<E> {
     pub expr: E,
+    /// The shape of the result after `finishing`.
     pub desc: RelationDesc,
+    /// The ordering, offset, limit and projection that the result still needs.
     pub finishing: RowSetFinishing<HirScalarExpr, HirScalarExpr>,
     pub scope: Scope,
 }
 
-/// Plans a top-level query, returning the `HirRelationExpr` describing the query
-/// plan, the `RelationDesc` describing the shape of the result set, a
-/// `RowSetFinishing` describing post-processing that must occur before results
-/// are sent to the client, and the types of the parameters in the query, if any
-/// were present.
+/// Plans a top-level query.
 ///
-/// Note that the returned `RelationDesc` describes the expression after
-/// applying the returned `RowSetFinishing`.
+/// If `lifetime` [needs a trivial finishing](QueryLifetime::needs_trivial_finishing), the
+/// returned `expr` already includes the finishing as a `TopK`, and the returned `finishing` is
+/// trivial.
 #[mz_ore::instrument(target = "compiler", level = "trace", name = "ast_to_hir")]
 pub fn plan_root_query(
     scx: &StatementContext,
@@ -159,8 +159,8 @@ pub fn plan_root_query(
     // `finishing.project`).
     try_push_projection_order_by(&mut expr, &mut finishing.project, &mut finishing.order_by);
 
-    if lifetime.is_maintained() {
-        expr.finish_maintained(&mut finishing, group_size_hints);
+    if lifetime.needs_trivial_finishing() {
+        expr.apply_finishing_as_top_k(&mut finishing, group_size_hints);
     }
 
     let typ = qcx.relation_type(&expr);
@@ -6812,11 +6812,13 @@ impl Visit<'_, Aug> for WindowFuncCollector {
     }
 }
 
-/// Specifies how long a query will live.
+/// Specifies how long a query will live, and what consumes its result.
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 pub enum QueryLifetime {
     /// The query's (or the expression's) result will be computed at one point in time.
     OneShot,
+    /// Like `OneShot`, but the dataflow writes the result out itself, as in `COPY ... TO <expr>`.
+    CopyToExpr,
     /// The query (or expression) is used in a dataflow that maintains an index.
     Index,
     /// The query (or expression) is used in a dataflow that maintains a materialized view.
@@ -6830,27 +6832,12 @@ pub enum QueryLifetime {
 }
 
 impl QueryLifetime {
-    /// (This used to impact whether the query is allowed to reason about the time at which it is
-    /// running, e.g., by calling the `now()` function. Nowadays, this is decided by a different
-    /// mechanism, see `ExprPrepStyle`.)
-    pub fn is_one_shot(&self) -> bool {
-        let result = match self {
-            QueryLifetime::OneShot => true,
-            QueryLifetime::Index => false,
-            QueryLifetime::MaterializedView => false,
-            QueryLifetime::Subscribe => false,
-            QueryLifetime::View => false,
-            QueryLifetime::Source => false,
-        };
-        assert_eq!(!result, self.is_maintained());
-        result
-    }
-
-    /// Maintained dataflows can't have a finishing applied directly. Therefore, the finishing is
-    /// turned into a `TopK`.
-    pub fn is_maintained(&self) -> bool {
+    /// Whether the planned query has to come with a trivial finishing, because nothing applies a
+    /// finishing to its result after the dataflow.
+    pub fn needs_trivial_finishing(&self) -> bool {
         match self {
             QueryLifetime::OneShot => false,
+            QueryLifetime::CopyToExpr => true,
             QueryLifetime::Index => true,
             QueryLifetime::MaterializedView => true,
             QueryLifetime::Subscribe => true,
@@ -6863,6 +6850,7 @@ impl QueryLifetime {
     pub fn allow_show(&self) -> bool {
         match self {
             QueryLifetime::OneShot => true,
+            QueryLifetime::CopyToExpr => true,
             QueryLifetime::Index => false,
             QueryLifetime::MaterializedView => false,
             QueryLifetime::Subscribe => true, // SUBSCRIBE allows SHOW commands!
